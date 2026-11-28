@@ -36,6 +36,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -100,6 +103,16 @@ fun FloorPlanScreen(
     val timeFormat = remember {
         SimpleDateFormat("HH:mm", Locale.getDefault()).apply {
             timeZone = java.util.TimeZone.getTimeZone("Asia/Ho_Chi_Minh")
+        }
+    }
+
+    // Tự động đếm nhịp mỗi 10 giây để thời gian mở bàn luôn cập nhật realtime
+    var currentTick by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        com.example.qrorderkitchen.utils.NetworkTimeProvider.sync()
+        while (true) {
+            kotlinx.coroutines.delay(10_000L)
+            currentTick = System.currentTimeMillis()
         }
     }
 
@@ -375,10 +388,13 @@ fun FloorPlanScreen(
                             // TOP RIGHT CORNER BADGE: OPENING TIME
                             if (earliestDate != null) {
                                 val openTimeStr = timeFormat.format(earliestDate)
-                                val rawElapsedMillis = Date().time - earliestDate.time
-                                val elapsedMins = Math.max(0L, rawElapsedMillis / (1000 * 60))
+                                val orderMs = earliestDate.time
+                                com.example.qrorderkitchen.utils.NetworkTimeProvider.updateWithServerTimestamp(orderMs)
+                                val nowMs = (currentTick + com.example.qrorderkitchen.utils.NetworkTimeProvider.offsetMs).coerceAtLeast(orderMs)
+                                val rawElapsedMillis = (nowMs - orderMs).coerceAtLeast(0L)
+                                val elapsedMins = rawElapsedMillis / (1000 * 60)
                                 val elapsedBadgeText = when {
-                                    rawElapsedMillis < 60_000 -> "$openTimeStr (Mới vào)"
+                                    elapsedMins < 1 -> "$openTimeStr (Mới vào)"
                                     elapsedMins < 60 -> "$openTimeStr (${elapsedMins}m)"
                                     else -> "$openTimeStr (${elapsedMins / 60}h ${elapsedMins % 60}m)"
                                 }

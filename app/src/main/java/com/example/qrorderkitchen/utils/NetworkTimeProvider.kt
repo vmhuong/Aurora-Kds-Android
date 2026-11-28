@@ -49,6 +49,15 @@ object NetworkTimeProvider {
         }
     }
 
+    fun updateWithServerTimestamp(serverMs: Long) {
+        if (serverMs <= 0L) return
+        val currentLocal = System.currentTimeMillis()
+        if (serverMs > currentLocal + offsetMs) {
+            offsetMs = serverMs - currentLocal
+            Log.d("NetworkTimeProvider", "Calibrated offset from server order: ${offsetMs}ms")
+        }
+    }
+
     fun currentTimeMillis(): Long = System.currentTimeMillis() + offsetMs
 
     fun currentTimestamp(): Timestamp = Timestamp(Date(currentTimeMillis()))

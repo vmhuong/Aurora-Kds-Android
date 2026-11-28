@@ -127,6 +127,30 @@ fun splitOptionTokens(str: String): List<String> {
     return tokens
 }
 
+/**
+ * Làm sạch tùy chọn cho màn hình bếp KDS:
+ * 1. Lọc bỏ các thông số chuẩn mặc định (100% đường, 100% đá, Size M vừa) để bếp không bị rối mắt
+ * 2. Lọc bỏ giá tiền phụ thu (+... VNĐ) vì bếp chỉ cần biết nguyên liệu/món, không cần xem giá tiền
+ */
+fun cleanKdsOptionText(raw: String): String? {
+    if (raw.isBlank()) return null
+    var s = raw.trim().removePrefix("+").removePrefix("•").removePrefix("-").removePrefix("↳").trim()
+
+    val lower = s.lowercase(Locale.ROOT)
+    // Lọc bỏ thuộc tính chuẩn / mặc định
+    if (lower.contains("size m") && (lower.contains("vừa") || lower.contains("vua") || lower.contains("chuẩn") || lower.contains("chuan"))) return null
+    if (lower.contains("100% đường") || lower.contains("100% duong")) return null
+    if (lower.contains("100% đá") || lower.contains("100% da")) return null
+    if (lower == "mặc định" || lower == "mac dinh" || lower == "tiêu chuẩn" || lower == "chuẩn" || lower == "chuan") return null
+
+    // Lọc bỏ phụ thu tiền (+... VNĐ hoặc +...đ hoặc +...k)
+    s = s.replace(Regex("""\s*\(\+[0-9.,]+\s*(?:VNĐ|vnd|đ|d)?\)""", RegexOption.IGNORE_CASE), "")
+         .replace(Regex("""\s*\+[0-9.,]+\s*(?:VNĐ|vnd|đ|d)?""", RegexOption.IGNORE_CASE), "")
+         .trim()
+
+    return if (s.isNotBlank()) s else null
+}
+
 @Composable
 fun KdsScreen(
     viewModel: AuroraViewModel,
@@ -168,6 +192,16 @@ fun KdsScreen(
         else -> 2
     }
     var selectedColumns by remember(screenWidthDp, isLandscape) { mutableStateOf(if (isLandscape) 3 else 2) }
+
+    // Tự động tick mỗi 10 giây để thời gian trôi qua luôn cập nhật chính xác theo thời gian thực
+    var ticker by remember { mutableStateOf(0L) }
+    LaunchedEffect(Unit) {
+        com.example.qrorderkitchen.utils.NetworkTimeProvider.sync()
+        while (true) {
+            kotlinx.coroutines.delay(10_000L)
+            ticker = System.currentTimeMillis()
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -454,6 +488,7 @@ fun KdsScreen(
                     items(sortedOrders, key = { it.id }) { order ->
                         KdsOrderCard(
                             order = order,
+                            ticker = ticker,
                             canKitchenOperate = canKitchenOperate,
                             struckItemKeys = struckItemKeys,
                             allDishes = allDishes,
@@ -472,6 +507,7 @@ fun KdsScreen(
 @Composable
 fun KdsOrderCard(
     order: Order,
+    ticker: Long = 0L,
     canKitchenOperate: Boolean,
     struckItemKeys: Set<String>,
     allDishes: List<Dish> = emptyList(),
@@ -480,6 +516,16 @@ fun KdsOrderCard(
     onShowToast: (String) -> Unit
 ) {
     val haptic = LocalHapticFeedback.current
+
+    // Tự động đếm nhịp mỗi 10 giây trực tiếp bên trong thẻ đơn để thời gian cập nhật liên tục realtime
+    var currentTick by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(10_000L)
+            currentTick = System.currentTimeMillis()
+        }
+    }
+
     val orderDate = order.created_at?.toDate() ?: Date()
     val calOrder = java.util.Calendar.getInstance().apply { time = orderDate }
     val calNow = java.util.Calendar.getInstance()
@@ -496,15 +542,18 @@ fun KdsOrderCard(
         }.format(orderDate)
     }
 
-    val nowMs = System.currentTimeMillis()
     val orderMs = orderDate.time
-    val rawDiffMillis = nowMs - orderMs
-    val diffMins = (rawDiffMillis / (1000 * 60)).coerceAtLeast(0L)
+    // Tự động hiệu chỉnh lệch đồng hồ thiết bị nếu đơn server có mốc thời gian lớn hơn
+    com.example.qrorderkitchen.utils.NetworkTimeProvider.updateWithServerTimestamp(orderMs)
+    val nowMs = (currentTick + com.example.qrorderkitchen.utils.NetworkTimeProvider.offsetMs).coerceAtLeast(orderMs)
+
+    val diffMillis = (nowMs - orderMs).coerceAtLeast(0L)
+    val diffMins = diffMillis / (1000 * 60)
     val isLateWarning = diffMins >= 15
     val timeAgoText = when {
-        rawDiffMillis < 60_000 -> "Vừa xong"
-        diffMins < 60 -> "${diffMins}m trước"
-        diffMins < 24 * 60 -> "${diffMins / 60}h ${diffMins % 60}m"
+        diffMins < 1 -> "Vừa xong"
+        diffMins < 60 -> "${diffMins}p trước"
+        diffMins < 24 * 60 -> "${diffMins / 60}h ${diffMins % 60}p"
         else -> "${diffMins / (24 * 60)}d ${ (diffMins % (24 * 60)) / 60 }h"
     }
 
@@ -534,7 +583,7 @@ fun KdsOrderCard(
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
         Column {
-            // Header: Table Display Name (kèm tổng số lượng món) & Status & Elapsed Time
+            // Header: Table Display Name & Elapsed Time (Bỏ ô CHỜ BẾP theo yêu cầu cho gọn thanh tiêu đề bàn)
             val (statusBg, statusBorder, statusText, statusTextColor) = when (order.status) {
                 "pending" -> Quadruple(StatusPendingBg, StatusPendingBorder, "CHỜ BẾP DUYỆT", StatusPendingText)
                 else -> Quadruple(StatusCookingBg, StatusCookingBorder, "ĐANG NẤU", StatusCookingText)
@@ -545,7 +594,7 @@ fun KdsOrderCard(
                     .fillMaxWidth()
                     .background(statusBg)
                     .border(0.5.dp, statusBorder, RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
-                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -553,56 +602,34 @@ fun KdsOrderCard(
                     Text(
                         text = tableDisplayName,
                         color = TextPrimary,
-                        fontSize = if (isLandscape) 12.sp else 14.sp,
+                        fontSize = if (isLandscape) 13.sp else 14.5.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1
                     )
                     Text(
                         text = "Giờ đặt: $orderTimeStr",
                         color = TextSecondary,
-                        fontSize = if (isLandscape) 8.5.sp else 10.5.sp
+                        fontSize = if (isLandscape) 9.sp else 10.5.sp
                     )
                 }
 
-                Spacer(modifier = Modifier.width(4.dp))
+                Spacer(modifier = Modifier.width(6.dp))
 
-                Column(
-                    horizontalAlignment = Alignment.End,
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                // Time Badge duy nhất trên thanh bàn (gọn gàng, không lặp lại ô trạng thái)
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(if (isLateWarning) StatusAlertBg else LightSurface)
+                        .border(0.8.dp, if (isLateWarning) StatusAlertText else LightBorder, RoundedCornerShape(4.dp))
+                        .padding(horizontal = 7.dp, vertical = 2.5.dp)
                 ) {
-                    // Status Badge
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(LightSurface)
-                            .border(0.8.dp, statusBorder, RoundedCornerShape(4.dp))
-                            .padding(horizontal = 5.dp, vertical = 1.5.dp)
-                    ) {
-                        Text(
-                            text = if (order.status == "pending") "CHỜ BẾP" else "ĐANG NẤU",
-                            color = statusTextColor,
-                            fontSize = if (isLandscape) 8.5.sp else 10.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1
-                        )
-                    }
-
-                    // Time Badge
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(if (isLateWarning) StatusAlertBg else LightSurface)
-                            .border(0.8.dp, if (isLateWarning) StatusAlertText else LightBorder, RoundedCornerShape(4.dp))
-                            .padding(horizontal = 5.dp, vertical = 1.5.dp)
-                    ) {
-                        Text(
-                            text = timeAgoText,
-                            color = if (isLateWarning) StatusAlertText else TextPrimary,
-                            fontSize = if (isLandscape) 8.5.sp else 10.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1
-                        )
-                    }
+                    Text(
+                        text = timeAgoText,
+                        color = if (isLateWarning) StatusAlertText else TextPrimary,
+                        fontSize = if (isLandscape) 9.5.sp else 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
                 }
             }
             // Items Breakdown (Ấn giữ để gạch món đã nấu xong - hiển thị gọn trên 1 dòng)
@@ -614,40 +641,47 @@ fun KdsOrderCard(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(vertical = 2.dp)
-                            .combinedClickable(
-                                onClick = {
-                                    if (canKitchenOperate) {
-                                        onShowToast("💡 Ấn giữ để gạch hoàn thành: ${item.dish_name}")
-                                    }
-                                },
-                                onLongClick = {
-                                    if (canKitchenOperate) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        onToggleItem(item)
-                                    }
-                                }
-                            )
-                            .padding(horizontal = 2.dp, vertical = 2.dp),
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(enabled = canKitchenOperate) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onToggleItem(item)
+                            }
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            // Tên món và số lượng rõ ràng, không bị cắt
+                            // Số lượng & Tên món rõ ràng
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(if (isStruck) LightSurfaceSubtle else if (item.quantity > 1) Color(0xFFFEF3C7) else LightSurfaceSubtle)
+                                        .border(0.5.dp, if (isStruck) LightBorder else if (item.quantity > 1) Color(0xFFFCD34D) else LightBorder, RoundedCornerShape(4.dp))
+                                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                                ) {
+                                    Text(
+                                        text = "${item.quantity}x",
+                                        color = if (isStruck) TextMuted else if (item.quantity > 1) Color(0xFFB45309) else TextPrimary,
+                                        fontSize = if (isLandscape) 11.sp else 12.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+
                                 Text(
-                                    text = "• ${item.quantity}x ${item.dish_name}",
+                                    text = item.dish_name,
                                     color = if (isStruck) TextMuted else TextPrimary,
-                                    fontSize = if (isLandscape) 11.5.sp else 13.5.sp,
+                                    fontSize = if (isLandscape) 12.sp else 13.5.sp,
                                     fontWeight = if (isStruck) FontWeight.Normal else FontWeight.Bold,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                     textDecoration = if (isStruck) TextDecoration.LineThrough else null,
-                                    modifier = Modifier.weight(1f, fill = false)
+                                    modifier = Modifier.weight(1f)
                                 )
                             }
-                            // Topping & Các món thành phần của Combo (Chuẩn giao diện như Web: dạng dòng text có bullet, thụt lề, màu amber-700)
+                            // Topping & Các món thành phần của Combo (Đã lọc sạch giá tiền và các thông số chuẩn)
                             val summaryText = when {
                                 item.combo_summary.isNotBlank() -> item.combo_summary
                                 item.options_summary.isNotBlank() -> item.options_summary
@@ -655,17 +689,17 @@ fun KdsOrderCard(
                                     val dish = allDishes.find { it.id == item.dish_id || it.name.equals(item.dish_name, ignoreCase = true) }
                                     if (dish?.is_combo == true && dish.combo_groups.isNotEmpty()) {
                                         dish.combo_groups.flatMap { grp ->
-                                            grp.items.take(grp.min.coerceAtLeast(1)).map { ci -> "• ${ci.name}" }
+                                            grp.items.take(grp.min.coerceAtLeast(1)).map { ci -> ci.name }
                                         }.joinToString("\n")
                                     } else ""
                                 }
                             }
                             if (summaryText.isNotBlank()) {
                                 val lines = if (summaryText.contains("\n")) summaryText.split("\n") else summaryText.split(", ")
-                                lines.filter { it.isNotBlank() }.forEach { line ->
-                                    val cleanLine = line.trim().removePrefix("+").removePrefix("•").trim()
+                                val cleanLines = lines.mapNotNull { cleanKdsOptionText(it) }
+                                cleanLines.forEach { cleanOpt ->
                                     Text(
-                                        text = "    • $cleanLine",
+                                        text = "    • $cleanOpt",
                                         color = if (isStruck) TextMuted.copy(alpha = 0.6f) else Color(0xFFB45309),
                                         fontSize = if (isLandscape) 10.sp else 11.5.sp,
                                         fontWeight = FontWeight.SemiBold,
