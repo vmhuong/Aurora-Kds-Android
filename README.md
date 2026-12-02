@@ -11,7 +11,7 @@
 
 ---
 
-## 1. Tổng quan & Điểm nhấn Kỹ thuật (Dành cho Nhà tuyển dụng)
+## 1. Tổng quan & Điểm nhấn Kỹ thuật
 
 Ứng dụng được xây dựng bằng **Kotlin + Jetpack Compose (Material 3)** theo kiến trúc **MVVM + Repository Pattern**, tối ưu cho cả Máy tính bảng đặt tại quầy Bếp (`3–4 cột`) lẫn Điện thoại của nhân viên phục vụ (`1–2 cột`).
 
